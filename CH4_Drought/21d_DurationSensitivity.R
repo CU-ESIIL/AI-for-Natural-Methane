@@ -152,7 +152,7 @@ save_output_csv(out, file.path("diagnostics", "duration_sensitivity_projection.c
 # --- comparison figure: short vs long by approach, per SSP ---
 save_output_figure(function() {
   ssps <- unique(gwl$ssp); par(mfrow = c(2, 2), mar = c(3, 4.2, 2.6, 1))
-  aps <- names(approaches); col_short <- "#2166ac"; col_long <- "#8c510a"
+  aps <- names(approaches); col_short <- "#4d4d4d"; col_long <- "#bdbdbd"
   for (ssp in ssps) {
     m <- sapply(aps, function(ap) { r <- out[out$ssp == ssp & out$approach == approaches[[ap]], ]
       c(r$short_SPEI1_Tg_yr_2100, r$long_SPEI48_Tg_yr_2100) })

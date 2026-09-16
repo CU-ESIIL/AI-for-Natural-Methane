@@ -21,8 +21,28 @@
 rm(list = ls())
 
 
-script_file <- sub("^--file=", "", commandArgs(FALSE)[grepl("^--file=", commandArgs(FALSE))][1])
-analysis_dir <- if (!is.na(script_file)) dirname(normalizePath(script_file)) else getwd()
+# Locate the folder holding config.R. Robust to Rscript, source(), and the
+# RStudio "Source" button (the latter two pass no --file, so getwd() alone can be
+# wrong). Mirrors run_pipeline.R / 19c.
+locate_analysis_dir <- function() {
+  cand <- character(0)
+  args <- commandArgs(FALSE)
+  f <- args[grepl("^--file=", args)]
+  if (length(f)) cand <- c(cand, dirname(normalizePath(sub("^--file=", "", f[1]), mustWork = FALSE)))
+  for (i in seq_len(sys.nframe())) {
+    of <- sys.frame(i)$ofile
+    if (!is.null(of)) cand <- c(cand, dirname(normalizePath(of, mustWork = FALSE)))
+  }
+  if (requireNamespace("rstudioapi", quietly = TRUE) && rstudioapi::isAvailable()) {
+    p <- tryCatch(rstudioapi::getSourceEditorContext()$path, error = function(e) "")
+    if (nzchar(p)) cand <- c(cand, dirname(normalizePath(p, mustWork = FALSE)))
+  }
+  cand <- c(cand, getwd(), file.path(getwd(), "CH4_Drought"))
+  hit <- cand[file.exists(file.path(cand, "config.R"))]
+  if (length(hit)) return(hit[1])
+  stop("Could not find config.R. Set the working directory to the CH4_Drought folder.")
+}
+analysis_dir <- locate_analysis_dir()
 source(file.path(analysis_dir, "config.R"))
 source(file.path(analysis_dir, "io_helpers.R"))
 library(sf); library(ggplot2)
@@ -52,9 +72,27 @@ world <- rnaturalearth::ne_countries(scale = 110, returnclass = "sf")  # offline
 world <- world[!is.na(world$continent) &
                !world$continent %in% c("Antarctica", "Seven seas (open ocean)"), ]
 world <- st_make_valid(world)
-cs <- sort(unique(world$continent))
-geoms <- do.call(c, lapply(cs, function(k) st_union(st_geometry(world[world$continent == k, ]))))
-cont <- st_sf(continent = cs, geometry = geoms, crs = st_crs(world))
+# --- split Russia at the Urals (~60 E): west -> Europe, east (Siberia) -> Asia ---
+# rnaturalearth files Russia wholly under "Europe"; without this the map colours
+# all of Siberia with Europe's value (and the allocation credited Siberia's boreal
+# wetlands to Europe). Split the Russia polygon at 60 E to match the corrected
+# continent allocation.
+ru <- world$sovereignt == "Russia" | world$admin == "Russia" | world$name == "Russia"
+ru[is.na(ru)] <- FALSE
+ru_geom <- st_make_valid(st_union(st_geometry(world[ru, ])))
+# European Russia spans ~19-60 E (all positive lon); Asian Russia is everything
+# else, including Chukotka which wraps past the dateline to negative lon. Use a
+# 0-60 E box for the west and the difference for the east so Chukotka stays Asian.
+wbox <- st_as_sfc(st_bbox(c(xmin=0, ymin=-90, xmax=60, ymax=90), crs = st_crs(world)))
+ru_w <- st_make_valid(st_intersection(ru_geom, wbox))   # European Russia (0-60 E) -> Europe
+ru_e <- st_make_valid(st_difference(ru_geom, wbox))     # Asian Russia incl. Chukotka -> Asia
+nonru <- world[!ru, ]
+cs <- sort(unique(nonru$continent))
+geoms <- lapply(cs, function(k) st_union(st_geometry(nonru[nonru$continent == k, ])))
+names(geoms) <- cs
+geoms[["Europe"]] <- st_union(c(geoms[["Europe"]], ru_w))
+geoms[["Asia"]]   <- st_union(c(geoms[["Asia"]],   ru_e))
+cont <- st_sf(continent = names(geoms), geometry = do.call(c, unname(geoms)), crs = st_crs(world))
 cont <- merge(cont, bd, by = "continent", all.x = TRUE)
 
 lim <- max(abs(bd$additional_Tg_per_yr_2100), na.rm = TRUE)

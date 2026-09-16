@@ -35,6 +35,12 @@ dir.create(figure_dir, recursive = TRUE, showWarnings = FALSE)
 load(input_file)
 
 condition_vars <- c("TA_F", "VPD_F", "P_F", "SVWC")
+# ERA5-Land soil water (from 00_ERA5_SVWC.R + rebuilt 05/06) is added as an extra
+# driver when present, so the delta-regressions test whether the drought/wet methane
+# response tracks ERA5 soil water any better than TerraClimate SVWC. Omitted cleanly
+# when the column is absent, so 07 still runs on a table built before ERA5 existed.
+HAS_ERA5 <- "SVWC_ERA5" %in% names(fluxes.drought_normalized)
+if (HAS_ERA5) condition_vars <- c(condition_vars, "SVWC_ERA5")
 response_vars <- c("FCH4_F_ANNOPTLM", "normalized_Fch4")
 
 condition_labels <- c("drought", "normal", "extreme_wet")
@@ -82,6 +88,33 @@ site_condition_summary <- analysis_data %>%
     .groups = "drop"
   )
 
+condition_summary_equal_site <- site_condition_summary %>%
+  group_by(condition) %>%
+  summarise(
+    n_site_conditions = n(),
+    n_sites = n_distinct(SITE_ID),
+    across(
+      ends_with("_mean"),
+      list(mean = ~ mean(.x, na.rm = TRUE), median = ~ median(.x, na.rm = TRUE),
+           se = ~ sd(.x, na.rm = TRUE) / sqrt(sum(!is.na(.x)))),
+      .names = "{.col}_{.fn}"
+    ),
+    .groups = "drop"
+  )
+
+condition_summary_pooled_vs_equal_site <- condition_summary %>%
+  select(condition, n_obs, n_sites, pooled_normalized_Fch4_mean = normalized_Fch4_mean) %>%
+  left_join(
+    condition_summary_equal_site %>%
+      select(condition,
+             equal_site_normalized_Fch4_mean = normalized_Fch4_mean_mean,
+             equal_site_normalized_Fch4_median = normalized_Fch4_mean_median),
+    by = "condition"
+  ) %>%
+  mutate(
+    pooled_minus_equal_site = pooled_normalized_Fch4_mean - equal_site_normalized_Fch4_mean
+  )
+
 site_month_condition_summary <- analysis_data %>%
   group_by(SITE_ID, IGBP, month, condition) %>%
   summarise(
@@ -121,6 +154,11 @@ site_month_condition_deltas <- site_month_condition_summary %>%
     ends_with("_normal")
   )
 
+# ERA5 soil-water delta (site-month-matched, same design as delta_SVWC).
+if (HAS_ERA5)
+  site_month_condition_deltas <- site_month_condition_deltas %>%
+    mutate(delta_SVWC_ERA5 = SVWC_ERA5_mean - SVWC_ERA5_mean_normal)
+
 site_condition_deltas <- site_month_condition_deltas %>%
   mutate(weight_obs = n_obs) %>%
   group_by(SITE_ID, IGBP, condition) %>%
@@ -131,13 +169,62 @@ site_condition_deltas <- site_month_condition_deltas %>%
     .groups = "drop"
   )
 
+site_condition_deltas_equal_month <- site_month_condition_deltas %>%
+  group_by(SITE_ID, IGBP, condition) %>%
+  summarise(
+    n_months = n_distinct(month),
+    across(starts_with("delta_"), ~ mean(.x, na.rm = TRUE)),
+    n_obs = sum(n_obs),
+    .groups = "drop"
+  )
+
+delta_weighting_sensitivity <- site_condition_deltas %>%
+  select(SITE_ID, condition, n_months, n_obs, weighted_delta_normalized_Fch4 = delta_normalized_Fch4) %>%
+  left_join(
+    site_condition_deltas_equal_month %>%
+      select(SITE_ID, condition, equal_month_delta_normalized_Fch4 = delta_normalized_Fch4),
+    by = c("SITE_ID", "condition")
+  ) %>%
+  mutate(weighted_minus_equal_month = weighted_delta_normalized_Fch4 - equal_month_delta_normalized_Fch4)
+
+delta_weighting_sensitivity_summary <- delta_weighting_sensitivity %>%
+  group_by(condition) %>%
+  summarise(
+    n_sites = n(),
+    mean_weighted_delta = mean(weighted_delta_normalized_Fch4, na.rm = TRUE),
+    mean_equal_month_delta = mean(equal_month_delta_normalized_Fch4, na.rm = TRUE),
+    median_weighted_delta = median(weighted_delta_normalized_Fch4, na.rm = TRUE),
+    median_equal_month_delta = median(equal_month_delta_normalized_Fch4, na.rm = TRUE),
+    pearson_weighted_equal_month = cor(weighted_delta_normalized_Fch4,
+                                       equal_month_delta_normalized_Fch4,
+                                       use = "complete.obs"),
+    spearman_weighted_equal_month = cor(weighted_delta_normalized_Fch4,
+                                        equal_month_delta_normalized_Fch4,
+                                        method = "spearman",
+                                        use = "complete.obs"),
+    median_abs_weighting_difference = median(abs(weighted_minus_equal_month), na.rm = TRUE),
+    max_abs_weighting_difference = max(abs(weighted_minus_equal_month), na.rm = TRUE),
+    nobs_delta_spearman = cor(n_obs, weighted_delta_normalized_Fch4,
+                              method = "spearman", use = "complete.obs"),
+    .groups = "drop"
+  )
+
 drought_deltas <- site_condition_deltas %>%
   filter(condition == "drought")
 
 wet_deltas <- site_condition_deltas %>%
   filter(condition == "extreme_wet")
 
+drought_deltas_equal_month <- site_condition_deltas_equal_month %>%
+  filter(condition == "drought")
+
+wet_deltas_equal_month <- site_condition_deltas_equal_month %>%
+  filter(condition == "extreme_wet")
+
 delta_predictors <- c("delta_TA_F", "delta_VPD_F", "delta_P_F", "delta_SVWC")
+# Include ERA5 soil water as a fifth driver in the Spearman correlations and the
+# multiple delta-regressions when it is available.
+if (HAS_ERA5) delta_predictors <- c(delta_predictors, "delta_SVWC_ERA5")
 
 correlation_table <- function(data, response) {
   map_dfr(delta_predictors, function(x) {
@@ -164,6 +251,18 @@ wet_correlations <- bind_rows(
 ) %>%
   mutate(condition = "extreme_wet", .before = 1)
 
+drought_correlations_equal_month <- bind_rows(
+  correlation_table(drought_deltas_equal_month, "delta_FCH4"),
+  correlation_table(drought_deltas_equal_month, "delta_normalized_Fch4")
+) %>%
+  mutate(condition = "drought", weighting = "equal_month", .before = 1)
+
+wet_correlations_equal_month <- bind_rows(
+  correlation_table(wet_deltas_equal_month, "delta_FCH4"),
+  correlation_table(wet_deltas_equal_month, "delta_normalized_Fch4")
+) %>%
+  mutate(condition = "extreme_wet", weighting = "equal_month", .before = 1)
+
 fit_delta_model <- function(data, response) {
   formula <- as.formula(paste(response, "~", paste(delta_predictors, collapse = " + ")))
   model <- lm(formula, data = data)
@@ -175,10 +274,18 @@ fit_delta_model <- function(data, response) {
       model_df_residual = df.residual
     )
 
-  bind_cols(
-    model_fit,
-    tidy(model) %>% filter(term != "(Intercept)")
-  ) %>%
+  # Standardized coefficient (beta weight): the raw slope rescaled by
+  # sd(predictor)/sd(response), i.e. the coefficient one would get from z-scoring
+  # both sides. Unlike the raw estimate it is unit-free, so drivers on different
+  # scales -- TerraClimate SVWC (mm), ERA5 SVWC_ERA5 (m3/m3), VPD (hPa), etc. --
+  # are directly comparable. |std_estimate| ranks the drivers within a model.
+  sd_y <- sd(data[[response]], na.rm = TRUE)
+  coefs <- tidy(model) %>%
+    filter(term != "(Intercept)") %>%
+    mutate(std_estimate = estimate *
+             vapply(term, function(t) sd(data[[t]], na.rm = TRUE), numeric(1)) / sd_y)
+
+  bind_cols(model_fit, coefs) %>%
     mutate(response = response, .before = 1)
 }
 
@@ -194,13 +301,48 @@ wet_models <- bind_rows(
 ) %>%
   mutate(condition = "extreme_wet", .before = 1)
 
+drought_models_equal_month <- bind_rows(
+  fit_delta_model(drought_deltas_equal_month, "delta_FCH4"),
+  fit_delta_model(drought_deltas_equal_month, "delta_normalized_Fch4")
+) %>%
+  mutate(condition = "drought", weighting = "equal_month", .before = 1)
+
+wet_models_equal_month <- bind_rows(
+  fit_delta_model(wet_deltas_equal_month, "delta_FCH4"),
+  fit_delta_model(wet_deltas_equal_month, "delta_normalized_Fch4")
+) %>%
+  mutate(condition = "extreme_wet", weighting = "equal_month", .before = 1)
+
 write_csv(condition_summary, file.path(output_dir, "condition_summary.csv"))
+write_csv(condition_summary, file.path(output_dir, "condition_summary_pooled_observations.csv"))
+write_csv(condition_summary_equal_site, file.path(output_dir, "condition_summary_equal_site.csv"))
+write_csv(condition_summary_pooled_vs_equal_site, file.path(output_dir, "condition_summary_pooled_vs_equal_site.csv"))
 write_csv(site_condition_summary, file.path(output_dir, "site_condition_summary.csv"))
 write_csv(site_month_condition_summary, file.path(output_dir, "site_month_condition_summary.csv"))
 write_csv(site_month_condition_deltas, file.path(output_dir, "site_month_condition_deltas_vs_normal.csv"))
 write_csv(site_condition_deltas, file.path(output_dir, "site_condition_deltas_vs_normal.csv"))
+write_csv(site_condition_deltas, file.path(output_dir, "site_condition_deltas_vs_normal_observation_weighted_months.csv"))
+write_csv(site_condition_deltas_equal_month, file.path(output_dir, "site_condition_deltas_vs_normal_equal_month.csv"))
+write_csv(delta_weighting_sensitivity, file.path(output_dir, "delta_weighting_sensitivity_by_site.csv"))
+write_csv(delta_weighting_sensitivity_summary, file.path(output_dir, "delta_weighting_sensitivity_summary.csv"))
 write_csv(bind_rows(drought_correlations, wet_correlations), file.path(output_dir, "delta_spearman_correlations.csv"))
+write_csv(
+  bind_rows(
+    bind_rows(drought_correlations, wet_correlations) %>% mutate(weighting = "observation_weighted_month", .before = 1),
+    drought_correlations_equal_month,
+    wet_correlations_equal_month
+  ),
+  file.path(output_dir, "delta_spearman_correlations_by_weighting.csv")
+)
 write_csv(bind_rows(drought_models, wet_models), file.path(output_dir, "delta_linear_models.csv"))
+write_csv(
+  bind_rows(
+    bind_rows(drought_models, wet_models) %>% mutate(weighting = "observation_weighted_month", .before = 1),
+    drought_models_equal_month,
+    wet_models_equal_month
+  ),
+  file.path(output_dir, "delta_linear_models_by_weighting.csv")
+)
 
 condition_long <- analysis_data %>%
   select(condition, all_of(condition_vars), normalized_Fch4) %>%
@@ -232,7 +374,8 @@ variable_names <- c(
   TA_F = "Air temperature",
   VPD_F = "VPD",
   P_F = "Precipitation",
-  SVWC = "Soil water",
+  SVWC = "Soil water (TerraClimate)",
+  SVWC_ERA5 = "Soil water (ERA5)",
   normalized_Fch4 = "Methane flux anomaly"
 )
 
@@ -240,7 +383,8 @@ delta_names <- c(
   delta_TA_F = "Air temperature",
   delta_VPD_F = "VPD",
   delta_P_F = "Precipitation",
-  delta_SVWC = "Soil water"
+  delta_SVWC = "Soil water (TerraClimate)",
+  delta_SVWC_ERA5 = "Soil water (ERA5)"
 )
 
 condition_palette <- c(
@@ -638,6 +782,88 @@ temp_event_summary <- anomaly_data %>%
     .groups = "drop"
   )
 
+site_temp_event_summary <- anomaly_data %>%
+  group_by(SITE_ID, IGBP, condition, temp_class, temp_event_class) %>%
+  summarise(
+    n_obs = n(),
+    across(
+      c(STI, all_of(DROUGHT_INDEX), all_of(condition_vars), all_of(response_vars)),
+      ~ mean(.x, na.rm = TRUE),
+      .names = "{.col}_mean"
+    ),
+    .groups = "drop"
+  )
+
+temp_event_summary_equal_site <- site_temp_event_summary %>%
+  group_by(condition, temp_class, temp_event_class) %>%
+  summarise(
+    n_site_cells = n(),
+    n_sites = n_distinct(SITE_ID),
+    across(
+      ends_with("_mean"),
+      list(mean = ~ mean(.x, na.rm = TRUE), median = ~ median(.x, na.rm = TRUE),
+           se = ~ sd(.x, na.rm = TRUE) / sqrt(sum(!is.na(.x)))),
+      .names = "{.col}_{.fn}"
+    ),
+    .groups = "drop"
+  )
+
+temp_event_summary_pooled_vs_equal_site <- temp_event_summary %>%
+  select(condition, temp_class, temp_event_class, n_obs, n_sites,
+         pooled_normalized_Fch4_mean = normalized_Fch4_mean) %>%
+  left_join(
+    temp_event_summary_equal_site %>%
+      select(condition, temp_class, temp_event_class,
+             equal_site_normalized_Fch4_mean = normalized_Fch4_mean_mean,
+             equal_site_normalized_Fch4_median = normalized_Fch4_mean_median),
+    by = c("condition", "temp_class", "temp_event_class")
+  ) %>%
+  mutate(
+    pooled_minus_equal_site = pooled_normalized_Fch4_mean - equal_site_normalized_Fch4_mean
+  )
+
+normal_normal_baseline <- site_temp_event_summary %>%
+  filter(condition == "normal", temp_class == "normal") %>%
+  select(SITE_ID, ends_with("_mean")) %>%
+  rename_with(~ paste0(.x, "_normal_normal"), -SITE_ID)
+
+site_compound_deltas <- site_temp_event_summary %>%
+  inner_join(normal_normal_baseline, by = "SITE_ID") %>%
+  mutate(
+    delta_spei = .data[[paste0(DROUGHT_INDEX, "_mean")]] -
+      .data[[paste0(DROUGHT_INDEX, "_mean_normal_normal")]],
+    delta_STI = STI_mean - STI_mean_normal_normal,
+    delta_TA_F = TA_F_mean - TA_F_mean_normal_normal,
+    delta_VPD_F = VPD_F_mean - VPD_F_mean_normal_normal,
+    delta_P_F = P_F_mean - P_F_mean_normal_normal,
+    delta_SVWC = SVWC_mean - SVWC_mean_normal_normal,
+    delta_FCH4 = FCH4_F_ANNOPTLM_mean - FCH4_F_ANNOPTLM_mean_normal_normal,
+    delta_normalized_Fch4 = normalized_Fch4_mean - normalized_Fch4_mean_normal_normal
+  ) %>%
+  filter(!(condition == "normal" & temp_class == "normal")) %>%
+  select(SITE_ID, IGBP, condition, temp_class, temp_event_class, n_obs,
+         starts_with("delta_"), ends_with("_mean"), ends_with("_normal_normal"))
+
+# ERA5 soil-water delta relative to the joint normal x normal reference cell.
+if (HAS_ERA5)
+  site_compound_deltas <- site_compound_deltas %>%
+    mutate(delta_SVWC_ERA5 = SVWC_ERA5_mean - SVWC_ERA5_mean_normal_normal)
+
+compound_deltas_equal_site_summary <- site_compound_deltas %>%
+  group_by(condition, temp_class, temp_event_class) %>%
+  summarise(
+    n_site_cells = n(),
+    n_sites = n_distinct(SITE_ID),
+    mean_delta_normalized_Fch4 = mean(delta_normalized_Fch4, na.rm = TRUE),
+    median_delta_normalized_Fch4 = median(delta_normalized_Fch4, na.rm = TRUE),
+    se_delta_normalized_Fch4 = sd(delta_normalized_Fch4, na.rm = TRUE) /
+      sqrt(sum(!is.na(delta_normalized_Fch4))),
+    mean_delta_FCH4 = mean(delta_FCH4, na.rm = TRUE),
+    mean_delta_spei = mean(delta_spei, na.rm = TRUE),
+    mean_delta_STI = mean(delta_STI, na.rm = TRUE),
+    .groups = "drop"
+  )
+
 # (3) Two-way partition with NORMAL as the reference on both axes.
 anomaly_model_data <- anomaly_data %>%
   mutate(
@@ -649,6 +875,17 @@ temp_twoway_model <- lm(normalized_Fch4 ~ temp_class * condition, data = anomaly
 temp_twoway_anova <- broom::tidy(anova(temp_twoway_model))
 temp_twoway_terms <- broom::tidy(temp_twoway_model)
 
+site_temp_event_model_data <- site_temp_event_summary %>%
+  mutate(
+    temp_class = relevel(factor(temp_class), ref = "normal"),
+    condition  = relevel(factor(condition), ref = "normal")
+  )
+
+site_temp_twoway_model <- lm(normalized_Fch4_mean ~ temp_class * condition,
+                             data = site_temp_event_model_data)
+site_temp_twoway_anova <- broom::tidy(anova(site_temp_twoway_model))
+site_temp_twoway_terms <- broom::tidy(site_temp_twoway_model)
+
 # Marginal temperature-anomaly effect on methane, ignoring moisture (vs normal).
 temp_only_model <- lm(normalized_Fch4 ~ temp_class, data = anomaly_model_data)
 temp_only_terms <- broom::tidy(temp_only_model)
@@ -657,8 +894,16 @@ write_csv(temp_class_summary,     file.path(anomaly_output_dir, "temp_anomaly_on
 write_csv(site_temp_class_summary, file.path(anomaly_output_dir, "site_temp_anomaly_summary.csv"))
 write_csv(site_hot_cold_contrast, file.path(anomaly_output_dir, "site_hot_minus_cold_contrast.csv"))
 write_csv(temp_event_summary,     file.path(anomaly_output_dir, "moisture_by_temp_anomaly_summary.csv"))
+write_csv(temp_event_summary,     file.path(anomaly_output_dir, "moisture_by_temp_anomaly_summary_pooled_observations.csv"))
+write_csv(site_temp_event_summary, file.path(anomaly_output_dir, "site_moisture_by_temp_anomaly_summary.csv"))
+write_csv(temp_event_summary_equal_site, file.path(anomaly_output_dir, "moisture_by_temp_anomaly_summary_equal_site.csv"))
+write_csv(temp_event_summary_pooled_vs_equal_site, file.path(anomaly_output_dir, "moisture_by_temp_anomaly_summary_pooled_vs_equal_site.csv"))
+write_csv(site_compound_deltas, file.path(anomaly_output_dir, "site_compound_spei_sti_deltas_vs_normal_normal.csv"))
+write_csv(compound_deltas_equal_site_summary, file.path(anomaly_output_dir, "compound_spei_sti_deltas_summary_equal_site.csv"))
 write_csv(temp_twoway_anova,      file.path(anomaly_output_dir, "twoway_anova_moisture_x_temp_anomaly.csv"))
 write_csv(temp_twoway_terms,      file.path(anomaly_output_dir, "twoway_terms_moisture_x_temp_anomaly.csv"))
+write_csv(site_temp_twoway_anova, file.path(anomaly_output_dir, "twoway_anova_moisture_x_temp_anomaly_equal_site.csv"))
+write_csv(site_temp_twoway_terms, file.path(anomaly_output_dir, "twoway_terms_moisture_x_temp_anomaly_equal_site.csv"))
 write_csv(temp_only_terms,        file.path(anomaly_output_dir, "temp_anomaly_only_methane_terms.csv"))
 
 # --- Figures ---------------------------------------------------------------
@@ -706,6 +951,39 @@ temp_event_grid_figure <- temp_event_summary %>%
 
 ggsave(file.path(anomaly_figure_dir, "temp_anomaly_event_grid.png"),
        temp_event_grid_figure, width = 7.5, height = 4.5, dpi = 300)
+
+temp_event_grid_equal_site_figure <- temp_event_summary_equal_site %>%
+  mutate(temp_class = factor(temp_class, levels = c("cold", "normal", "hot"))) %>%
+  ggplot(aes(x = condition, y = temp_class, fill = normalized_Fch4_mean_mean)) +
+  geom_tile(color = "white", linewidth = 0.6) +
+  geom_text(aes(label = sprintf("%.1f\n(n=%d sites)",
+                                normalized_Fch4_mean_mean, n_sites)), size = 3) +
+  scale_fill_gradient2(low = "#b35806", mid = "grey95", high = "#2166ac", midpoint = 0) +
+  scale_x_discrete(labels = c(drought = "Extreme dry", normal = "Normal", extreme_wet = "Extreme wet")) +
+  labs(x = "Moisture condition", y = "Temperature anomaly",
+       fill = "Mean methane\nanomaly",
+       title = "Equal-site methane anomaly across SPEI x STI classes",
+       subtitle = "Each site-cell contributes once") +
+  theme_bw()
+
+ggsave(file.path(anomaly_figure_dir, "temp_anomaly_event_grid_equal_site.png"),
+       temp_event_grid_equal_site_figure, width = 7.5, height = 4.5, dpi = 300)
+
+compound_delta_figure <- compound_deltas_equal_site_summary %>%
+  mutate(temp_class = factor(temp_class, levels = c("cold", "normal", "hot"))) %>%
+  ggplot(aes(x = condition, y = temp_class, fill = mean_delta_normalized_Fch4)) +
+  geom_tile(color = "white", linewidth = 0.6) +
+  geom_text(aes(label = sprintf("%.1f\n(n=%d sites)",
+                                mean_delta_normalized_Fch4, n_sites)), size = 3) +
+  scale_fill_gradient2(low = "#b35806", mid = "grey95", high = "#2166ac", midpoint = 0) +
+  scale_x_discrete(labels = c(drought = "Extreme dry", normal = "Normal", extreme_wet = "Extreme wet")) +
+  labs(x = "Moisture condition", y = "Temperature anomaly",
+       fill = expression(Delta ~ "methane anomaly"),
+       title = "Compound SPEI x STI effect relative to normal x normal") +
+  theme_bw()
+
+ggsave(file.path(anomaly_figure_dir, "compound_spei_sti_delta_grid_equal_site.png"),
+       compound_delta_figure, width = 7.5, height = 4.5, dpi = 300)
 
 site_hot_cold_figure <- site_hot_cold_contrast %>%
   filter(!is.na(methane_hot_minus_cold)) %>%

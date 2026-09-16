@@ -180,22 +180,22 @@ build_site_response_csvs <- function() {
 # FIG 1: compound event grid (moisture x temperature)
 # ---------------------------------------------------------------------
 fig1 <- function() {
-  d <- rd(TAE, "moisture_by_temp_anomaly_summary.csv")
+  d <- rd(TAE, "moisture_by_temp_anomaly_summary_equal_site.csv")
   mo <- c("drought", "normal", "extreme_wet")   # columns (x)
   te <- c("cold", "normal", "hot")              # rows (y, top->bottom)
-  M <- matrix(NA, 3, 3); N <- matrix(NA, 3, 3)
+  M <- matrix(NA, 3, 3); SE <- matrix(NA, 3, 3)
   for (i in seq_along(te)) for (j in seq_along(mo)) {
     r <- d[d$temp_class == te[i] & d$condition == mo[j], ]
-    M[i, j] <- r$normalized_Fch4_mean; N[i, j] <- r$n_obs
+    M[i, j] <- r$normalized_Fch4_mean_mean; SE[i, j] <- r$normalized_Fch4_mean_se
   }
   png_open("fig1_compound_grid.png", 5.6, 5.0)
   par(mar = c(4.5, 5, 4, 6), xpd = NA)
   plot(NA, xlim = c(0.5, 3.5), ylim = c(3.5, 0.5), axes = FALSE, xlab = "", ylab = "", asp = 1)
   for (i in 1:3) for (j in 1:3) {
-    rect(j - 0.5, i - 0.5, j + 0.5, i + 0.5, col = ramp_col(M[i, j], -8, 0, 17),
+    rect(j - 0.5, i - 0.5, j + 0.5, i + 0.5, col = ramp_col(M[i, j], -10, 0, 18),
          border = "white", lwd = 3)
     v <- M[i, j]
-    text(j, i, sprintf("%+.1f\n(n=%s)", v, format(N[i, j], big.mark = ",")),
+    text(j, i, sprintf("%.1f\n(\u00b1%.1f)", v, SE[i, j]),
          col = ifelse(v > 11 | v < -6, "white", "#222222"), font = 2, cex = 0.95)
   }
   rect(1.5, 1.5, 2.5, 2.5, border = "#222222", lwd = 2.2, lty = 2)
@@ -208,12 +208,12 @@ fig1 <- function() {
   mtext("Moisture anomaly (SPEI)", side = 1, line = 2.2, font = 2)
   mtext("Temperature anomaly (STI)", side = 2, line = 3.2, font = 2)
  # title("Methane anomaly across (nmol m⁻² s⁻¹)", font.main = 2, cex.main = 1.05, line = 2.2)
-  vals <- seq(-8, 17, length.out = 100); by <- seq(0.5, 3.5, length.out = 100)
-  for (k in 1:99) rect(3.75, by[k], 3.95, by[k + 1], col = ramp_col(vals[k], -8, 0, 17), border = NA)
+  vals <- seq(-10, 18, length.out = 100); by <- seq(0.5, 3.5, length.out = 100)
+  for (k in 1:99) rect(3.75, by[k], 3.95, by[k + 1], col = ramp_col(vals[k], -10, 0, 18), border = NA)
   rect(3.75, 0.5, 3.95, 3.5, border = "#888888")
-  # y runs 0.5 (bottom) -> 3.5 (top); the colorbar is drawn -8 (bottom) -> +17 (top),
+  # y runs 0.5 (bottom) -> 3.5 (top); the colorbar is drawn -10 (bottom) -> 18 (top),
   # so labels must ascend to match (previously reversed, which flipped the legend).
-  text(4.2, c(0.5, 2, 3.5), sprintf("%+d", c(-8, 4, 17)), cex = 0.7)
+  text(4.2, c(0.5, 2, 3.5), sprintf("%d", c(-10, 4, 18)), cex = 0.7)
   text(4.5, 2, expression("Mean normalized methane anomaly (nmol " * m^-2 ~ s^-1 * ")"), srt = 90, cex = 0.75)
   dev.off()
 }
@@ -222,11 +222,12 @@ fig1 <- function() {
 # FIG 2: (a) marginal temperature effect  (b) variance partition
 # ---------------------------------------------------------------------
 fig2 <- function() {
-  tm <- rd(TAE, "temp_anomaly_only_methane_terms.csv")
-  pick <- function(pat) tm[grepl(pat, tm$term) & !grepl("condition|SPEI|Intercept", tm$term), ][1, ]
-  cold <- pick("cold"); hot <- pick("hot")
-  eff <- c(cold = cold$estimate, normal = 0, hot = hot$estimate)
-  se  <- c(cold = cold$std.error, normal = 0, hot = hot$std.error)
+  # Panel (a): SITE-EQUAL marginal temperature effect (per-site contrasts vs
+  # normal, averaged across the 43 sites) so magnitudes match the site-equal grid.
+  tm <- rd(TAE, "fig2a_marginal_temp_equal_site.csv")
+  gv <- function(cl, col) tm[[col]][tm$temp_class == cl][1]
+  eff <- c(cold = gv("cold", "effect"), normal = 0, hot = gv("hot", "effect"))
+  se  <- c(cold = gv("cold", "se"),     normal = 0, hot = gv("hot", "se"))
 
   aov <- rd(TAE, "twoway_anova_moisture_x_temp_anomaly.csv")
   gss <- function(pat) aov$sumsq[grepl(pat, aov$term)][1]
@@ -253,12 +254,12 @@ fig2 <- function() {
   abline(h = 0, col = "#999999")
   arrows(bp, eff - se, bp, eff + se, angle = 90, code = 3, length = 0.05, col = "#333333")
   # place labels clear of the error-bar whiskers (beyond eff +/- se)
-  text(bp, eff + ifelse(eff >= 0, se + lab_off, -(se + lab_off)), sprintf("%+.1f", eff),
+  text(bp, eff + ifelse(eff >= 0, se + lab_off, -(se + lab_off)), sprintf("%.1f", eff),
        font = 2, cex = CEX_VAL)
   mtext(expression(bold("Methane anomaly (nmol " * m^-2 ~ s^-1 * ")")), side = 2, line = 3.0,
         font = 2, cex = CEX_LAB)
   title("(a)", adj = 0, font.main = 2, cex.main = CEX_PANEL)
-  text(mean(bp), ylim_a[2] - 0.04 * diff(ylim_a), "hot vs cold p<0.001",
+  text(mean(bp), ylim_a[2] - 0.04 * diff(ylim_a), "hot vs cold p = 0.002",
        font = 3, cex = 0.95, col = "#555555")
 
   terms <- c("Temperature\nanomaly", "Moisture\nanomaly", "Interaction")
@@ -285,14 +286,12 @@ fig2 <- function() {
 # FIG 3: SPEI response by temperature class (interaction mechanism)
 # ---------------------------------------------------------------------
 fig3 <- function() {
-  tm <- rd(TAE, "linear_spei_x_temp_anomaly_terms.csv")
-  est_where <- function(cond) tm$estimate[cond][1]
-  is_spei <- grepl("SPEI", tm$term); is_cold <- grepl("cold", tm$term); is_hot <- grepl("hot", tm$term)
-  slope_norm <- est_where(is_spei & !is_cold & !is_hot)                 # SPEI1 main effect
-  b <- c(cold = est_where(!is_spei & is_cold), normal = 0, hot = est_where(!is_spei & is_hot))
-  m <- c(cold = slope_norm + est_where(is_spei & is_cold),
-         normal = slope_norm,
-         hot = slope_norm + est_where(is_spei & is_hot))
+  # Partial-pooled (random-slope) offsets + slopes per temperature class, so the
+  # drought slopes are site-fair rather than observation-pooled.
+  tm <- rd(TAE, "fig3_spei_by_temp_partial_pooled.csv")
+  gv <- function(cl, col) tm[[col]][tm$temp_class == cl][1]
+  b <- c(cold = gv("cold", "offset"), normal = gv("normal", "offset"), hot = gv("hot", "offset"))
+  m <- c(cold = gv("cold", "slope"),  normal = gv("normal", "slope"),  hot = gv("hot", "slope"))
   spei <- seq(-2.5, 2.5, length.out = 100)
   yl <- range(sapply(c("cold", "normal", "hot"), function(c) b[c] + m[c] * spei))
 
@@ -310,7 +309,7 @@ fig3 <- function() {
   mtext(expression(bold("Methane anomaly (nmol " * m^-2 ~ s^-1 * ")")), side = 2, line = 2.6, font = 2)
   title("", font.main = 2, cex.main = 1.1)
   legend("topright", bty = "n", cex = 0.95, lwd = 3, col = TEMP[c("cold", "normal", "hot")],
-         legend = sprintf("%s (slope %+.1f)", c("Cold", "Normal", "Hot"),
+         legend = sprintf("%s (slope %.1f)", c("Cold", "Normal", "Hot"),
                           m[c("cold", "normal", "hot")]))
   dev.off()
 }
@@ -513,7 +512,7 @@ fig5 <- function() {
                 names.arg = c("FLUXNET", MODEL_NAME), las = 1)
   abline(h = 0, lty = 2, col = "grey55")
   text(bp, means + ifelse(means >= 0, 1, -1) * diff(ylim_a) * 0.05,
-       sprintf("%+.1f", means), font = 2, cex = 1.1)
+       sprintf("%.1f", means), font = 2, cex = 1.1)
   text(bp, ifelse(means >= 0, -1, 1) * diff(ylim_a) * 0.04, paste0("n = ", n_overlap),
        col = "grey30", cex = 0.85)
   mtext(expression(bold(Delta*" normalized CH"[4]*" under drought")), 2, 3, cex = 0.95)
@@ -676,7 +675,7 @@ fig7_continent <- function() {
   title("(a)", adj = 0, cex.main = 1, font.main = 2)
   vv <- seq(-30, 30, length.out = 100); yb <- seq(-50, 40, length.out = 100)
   for (k in 1:99) rect(192, yb[k], 202, yb[k + 1], col = ramp_col(vv[k], -30, 0, 30), border = NA)
-  text(210, c(-50, 40), c("-30", "+30"), cex = 0.7)
+  text(210, c(-50, 40), c("-30", "30"), cex = 0.7)
   par(mar = c(4, 8, 3, 2), xpd = FALSE)
   cols_b <- CONTCOL[cs$continent]; cols_b[is.na(cols_b)] <- "#888"
   se <- cs$se; se[is.na(se)] <- 0
@@ -726,7 +725,7 @@ fig7_regional <- function() {
     v <- mrow(r); nsit <- if ("n_sites" %in% names(v)) v$n_sites else
       if (!is.null(sites)) sum(sites$region == r) else NA
     text(-165, lab_y[r], adj = c(0, 0.5), cex = 0.72,
-         sprintf("%s\nbudget %d%%   n=%s sites\n%+.1f Tg/yr [%.1f, %.1f]",
+         sprintf("%s\nbudget %d%%   n=%s sites\n%.1f Tg/yr [%.1f, %.1f]",
                  r, round(v[[share_col]] * 100), nsit,
                  v$additional_Tg_per_yr_2100, v$lo, v$hi))
   }
@@ -734,7 +733,7 @@ fig7_regional <- function() {
   title("(a)", adj = 0, cex.main = 0.95, font.main = 2)
   vv <- seq(-2, 2, length.out = 100); yb <- seq(-40, 50, length.out = 100)
   for (k in 1:99) rect(192, yb[k], 202, yb[k + 1], col = ramp_col(vv[k], -2, 0, 2), border = NA)
-  text(210, c(-40, 50), c("-2", "+2"), cex = 0.7)
+  text(210, c(-40, 50), c("-2", "2"), cex = 0.7)
 
   par(mar = c(4, 4.5, 3, 1), xpd = FALSE)
   regs <- c("Tropical", "Temperate", "Boreal")
@@ -804,16 +803,26 @@ fig7_choropleth <- function() {
   world <- world[!is.na(world$continent) &
                  !world$continent %in% c("Antarctica", "Seven seas (open ocean)"), ]
   world <- st_make_valid(world)
-  # Natural Earth's `continent` field labels the Russian Federation "Asia"; force
-  # the whole country into Europe so the map matches the Russia = Europe convention
-  # used in the WAD2M continent x band allocation.
+  # Split Russia at the Urals (~60 E): west -> Europe, east (Siberia) -> Asia, to
+  # match 20_ContinentChoropleth.R and the corrected WAD2M continent x band
+  # allocation (otherwise all of Siberia's boreal wetlands are credited to Europe).
   nm <- if ("admin" %in% names(world)) world$admin
         else if ("sovereignt" %in% names(world)) world$sovereignt else world$name
-  world$continent[!is.na(nm) & nm %in% c("Russia", "Russian Federation")] <- "Europe"
-  # dissolve countries -> one polygon per continent (base R; no dplyr needed)
-  cs <- sort(unique(world$continent))
-  geoms <- do.call(c, lapply(cs, function(k) st_union(st_geometry(world[world$continent == k, ]))))
-  cont <- st_sf(continent = cs, geometry = geoms, crs = st_crs(world))
+  ru <- !is.na(nm) & nm %in% c("Russia", "Russian Federation")
+  ru_geom <- st_make_valid(st_union(st_geometry(world[ru, ])))
+  # European Russia spans ~19-60 E (positive lon); Asian Russia is the rest,
+  # including Chukotka which wraps past the dateline. Use a 0-60 E box for the
+  # west and the difference for the east so Chukotka stays Asian.
+  wbox <- st_as_sfc(st_bbox(c(xmin = 0, ymin = -90, xmax = 60, ymax = 90), crs = st_crs(world)))
+  ru_w <- st_make_valid(st_intersection(ru_geom, wbox))   # European Russia -> Europe
+  ru_e <- st_make_valid(st_difference(ru_geom, wbox))     # Asian Russia (incl. Chukotka) -> Asia
+  nonru <- world[!ru, ]
+  cs <- sort(unique(nonru$continent))
+  geoms <- lapply(cs, function(k) st_union(st_geometry(nonru[nonru$continent == k, ])))
+  names(geoms) <- cs
+  geoms[["Europe"]] <- st_union(c(geoms[["Europe"]], ru_w))
+  geoms[["Asia"]]   <- st_union(c(geoms[["Asia"]],   ru_e))
+  cont <- st_sf(continent = names(geoms), geometry = do.call(c, unname(geoms)), crs = st_crs(world))
   cont <- st_transform(cont, "ESRI:54030")   # Robinson
 
   # diverging value -> colour ramp, shared by BOTH maps and the bar chart so the
@@ -840,7 +849,7 @@ fig7_choropleth <- function() {
     rect(xs[-(n + 1)], 0, xs[-1], 1, col = ramp, border = NA)
     rect(-lim, 0, lim, 1, border = "grey40")
     at <- pretty(c(-lim, lim), 5); at <- at[abs(at) <= lim]
-    axis(1, at = at, labels = sprintf("%+.1f", at), cex.axis = 0.9, tck = -0.28, mgp = c(2, 0.55, 0))
+    axis(1, at = at, labels = sprintf("%.1f", at), cex.axis = 0.9, tck = -0.28, mgp = c(2, 0.55, 0))
     mtext(expression("Additional wetland CH"[4] * " in 2100 (Tg yr"^-1 * ")"),
           side = 3, line = 0.3, cex = 0.95)
   }
@@ -979,7 +988,7 @@ fig8 <- function() {
   mtext("Hot-dry state (% of site-days)", 2, 3, font = 2, cex = 0.95)
   title("(a)", adj = 0, font.main = 2, cex.main = 1)
   legend("topleft", bty = "n", cex = 0.85, text.col = "#b2182b",
-         legend = bquote("trend " * .(sprintf("%+.2f", coef(fa)[2])) * " pp yr"^-1))
+         legend = bquote("trend " * .(sprintf("%.2f", coef(fa)[2])) * " pp yr"^-1))
   # (b)
   plot(yr, mSTI, type = "n", xlab = "", ylab = "", las = 1)
   abline(h = 0, col = "#cccccc")
@@ -988,7 +997,7 @@ fig8 <- function() {
   mtext("Year", 1, 2.4, font = 2); mtext("Mean STI (temperature anomaly), z", 2, 2.8, font = 2, cex = 0.95)
   title("(b)", adj = 0, font.main = 2, cex.main = 1)
   legend("topright", bty = "n", cex = 0.85, text.col = "#333333",
-         legend = bquote("trend " * .(sprintf("%+.3f", coef(fb)[2])) * " z yr"^-1))
+         legend = bquote("trend " * .(sprintf("%.3f", coef(fb)[2])) * " z yr"^-1))
   dev.off()
 }
 
@@ -1146,3 +1155,4 @@ for (nm in names(figs)) {
   if (ok) message("  wrote ", nm)
 }
 message("Done. Figures + generated CSVs in: ", OUT)
+

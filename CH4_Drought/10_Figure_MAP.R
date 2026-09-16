@@ -1,5 +1,6 @@
 library(tidyverse)
 library(sf)
+library(ggpubr)   # ggarrange() — previously unloaded
 # NOTE: {AOI} is no longer used for the basemap. AOI imports `%>%` from {sf}, which
 # recent sf versions no longer re-export, so `library(AOI)` fails ("object '%>%' is
 # not exported by 'namespace:sf'"). The basemap is read from the local Natural Earth
@@ -23,12 +24,31 @@ setwd( project.data.dir)
 load(file="Fluxnet_Data.RDATA")
 load( file='FinalDrought_Data.RDATA')
 
-fluxes.drought <-Drought.DF %>% filter( !is.na(FCH4_F_ANNOPTLM)) # the dataframe to use:
+fluxes.drought <-Drought.DF.final %>% filter( !is.na(FCH4_F_ANNOPTLM)) # the dataframe to use:
 
 rm.INGBP <- EXCLUDE_IGBP # centralized in config.R (CRO/URB/SNO/WAT) so 05/06/10 match
 
 sites.igbp <- ch4.sites.shp %>% filter(!IGBP %in% rm.INGBP, !SITE_ID %in% EXCLUDE_SITES)
 study.sites.igbp <-sites.igbp$SITE_ID 
+
+# --- Restrict to the CANONICAL analysis site set (43 sites) --------------------
+# The IGBP/EXCLUDE filter above is a superset: it keeps sites that pass the
+# land-cover screen but were dropped from the analysis for data reasons. The
+# sites actually used are unique(fluxes.drought_normalized$SITE_ID) in the shared
+# table data/DroughtAnalysis.RDATA (same definition 22_Figures.R uses). Loaded
+# into its own env so it does not clobber the script's fluxes.drought / ch4.sites.
+.an <- new.env()
+load(file.path(analysis_dir, "data", "DroughtAnalysis.RDATA"), envir = .an)
+analysis.sites <- unique(as.character(.an$fluxes.drought_normalized$SITE_ID))
+rm(.an)
+# Use the canonical set directly (it already encodes EXCLUDE_IGBP/EXCLUDE_SITES),
+# so the SPEI boxplot and SiteList.RDATA carry all analysis sites; the geographic
+# maps below drop any site missing coordinates via their own %in% filter.
+study.sites.igbp <- analysis.sites
+.miss_xy <- setdiff(study.sites.igbp, ch4.sites.shp$SITE_ID)
+message(sprintf("10_Figure_MAP: %d canonical analysis sites (%d IGBP-eligible in shp); %d lack map coords%s",
+                length(study.sites.igbp), length(sites.igbp$SITE_ID), length(.miss_xy),
+                if (length(.miss_xy)) paste0(": ", paste(.miss_xy, collapse=", ")) else ""))
 
 
 Dry.sites <- fluxes.drought %>% filter(.data[[DROUGHT_INDEX]] <= DROUGHT_THRESHOLD & SITE_ID %in%  study.sites.igbp) %>% select(SITE_ID) %>% distinct()
@@ -75,7 +95,7 @@ setwd( project.data.dir)
 load( file='FinalDrought_Data.RDATA')
 
 
-fluxes.drought <-Drought.DF %>% filter( !is.na(FCH4_F_ANNOPTLM)) # the dataframe to use:
+fluxes.drought <-Drought.DF.final %>% filter( !is.na(FCH4_F_ANNOPTLM)) # the dataframe to use:
 
 fluxes.drought_reordered <- fluxes.drought %>%
   group_by(SITE_ID) %>%
@@ -101,3 +121,4 @@ ggsave(SPEI ,
        filename="/Users/sm3466/Library/CloudStorage/Dropbox-YSE/Sparkle Malone/Research/AI-for-Natural-Methane/CH4_Drought/FIGURES/SPEI_FIGURE.png", width = 5, height = 10)
 
 save(all.sites, study.sites.igbp, file="SiteList.RDATA")
+

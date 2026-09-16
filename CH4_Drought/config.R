@@ -66,7 +66,7 @@ PROJECTION_SSPS       <- c("SSP1-2.6", "SSP2-4.5", "SSP3-7.0", "SSP5-8.5")
 PROJECTION_BASE_YEAR  <- 2020      # reference period the frequency table departs from
 PROJECTION_END_YEAR   <- 2100
 PROJECTION_STEP_YEARS <- 10        # decadal steps
-GLOBAL_WETLAND_BUDGET_TG <- 150    # global wetland CH4 source, Tg/yr (Saunois et al., 2025)
+GLOBAL_WETLAND_BUDGET_TG <- 159    # global wetland CH4 source, Tg/yr (Saunois et al., 2020)
 # Editable frequency table (marginal probabilities of hot/cold/dry/wet by decade
 # and SSP). Produced by 17_ScenarioFrequencies_CMIP6.R from SSP warming pathways.
 PROJECTION_FREQ_TABLE <- "data/projection_frequency_scenarios.csv"
@@ -77,8 +77,8 @@ PROJECTION_FREQ_TABLE <- "data/projection_frequency_scenarios.csv"
 SSP_GWL_TABLE      <- "data/ssp_global_warming_levels.csv"  # year, ssp, gwl (deg C vs preindustrial)
 GWL_BASELINE       <- 1.15   # warming of the observational baseline period (2006-2019)
 LAND_AMPLIFICATION <- 1.5    # local site warming per unit global warming (land/latitude)
-MOISTURE_DRY_SENS  <- 0.15   # SPEI drying (units) per deg C global warming (PET-driven)
-MOISTURE_WET_SENS  <- 0.05   # wet-tail intensification per deg C global warming
+MOISTURE_DRY_SENS  <- 0.22   # SPEI drying per deg C global warming (CMIP6-calibrated 9-model ensemble; was 0.15 prescribed)
+MOISTURE_WET_SENS  <- 0.13   # wet-tail intensification per deg C (CMIP6-calibrated 9-model ensemble; was 0.05 prescribed)
 # Optional: point these at raw CMIP6 tas/pr extracted at site locations to bypass
 # the distribution-shift model entirely (see 17_ScenarioFrequencies_CMIP6.R).
 CMIP6_SITE_DIR     <- file.path(SERVER_DIR, "CMIP6", "site_extractions")

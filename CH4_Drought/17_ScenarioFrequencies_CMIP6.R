@@ -24,7 +24,7 @@
 
 rm(list = ls())
 script_file <- sub("^--file=", "", commandArgs(FALSE)[grepl("^--file=", commandArgs(FALSE))][1])
-analysis_dir <- if (!is.na(script_file)) dirname(normalizePath(script_file)) else getwd()
+analysis_dir <- paste(if (!is.na(script_file)) dirname(normalizePath(script_file)) else getwd(), "/CH4_Drought", sep="")
 source(file.path(analysis_dir, "config.R"))
 source(file.path(analysis_dir, "io_helpers.R"))
 source(file.path(analysis_dir, "temperature_index.R"))

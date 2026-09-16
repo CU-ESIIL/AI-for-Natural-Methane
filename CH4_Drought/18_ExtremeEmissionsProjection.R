@@ -54,7 +54,7 @@ for (mi in moist) for (tj in temp) {
 }
 SE[is.na(SE)] <- mean(SE, na.rm = TRUE)
 F0     <- mean(fluxes.drought_normalized$FCH4_F_ANNOPTLM, na.rm = TRUE)
-BUDGET <- get0("GLOBAL_WETLAND_BUDGET_TG", ifnotfound = 150)
+BUDGET <- get0("GLOBAL_WETLAND_BUDGET_TG", ifnotfound = 159)
 
 resp_out <- data.frame(condition = rep(moist, each = 3), temp_class = rep(temp, 3),
                        R_mean = as.vector(t(R)), R_SE = as.vector(t(SE)),

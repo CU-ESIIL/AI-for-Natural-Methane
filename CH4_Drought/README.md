@@ -37,11 +37,12 @@ Scripts are numbered in execution order. Steps 01–12 (data build + analysis) a
 
 | Step | Script | Main inputs | Main outputs |
 | --- | --- | --- | --- |
+| 00 | `00_ERA5_SVWC.R` | site coords (`Fluxnet_Data.RDATA`); Copernicus CDS (ERA5-Land) — needs a CDS API key | `ERA5_SVWC_FLUXNETSITES.csv` (ERA5-Land volumetric soil water, layer 1). Standalone/credentialled, **not** in `run_pipeline.R` (like `02`, `00_Download_SMAP_L4.R`). |
 | 01 | `01_CompileFluxnet.R` | FLUXNET zip/csv files and site metadata in `project_data_dir` | `Fluxnet_Data.RDATA` (`ch4.sites`, `ch4.sites.shp`, `CH4.Flux.HH.units`, `CH4.Flux.DD`) |
-| 02 | `02_Terra_SVWC.R` | compiled flux/site data | `TERRA_SWC_FLUXNETSITES.csv` |
+| 02 | `02_Terra_SVWC.R` | compiled flux/site data | `TERRA_SWC_FLUXNETSITES.csv` (TerraClimate column soil moisture → the analysis `SVWC`) |
 | 03 | `03_Topography.R` | `Fluxnet_Data.RDATA` | `Fluxnet_Topography.csv` |
 | 04 | `04_DroughtIndices_Sites.R` | `Fluxnet_Data.RDATA`, ECMWF drought-index NetCDF files in `ecmwf_drought_dir` | `ECMWF_FLUXNET_CH4.RDATA`, merged daily/monthly drought-index flux table |
-| 05 | `05_CompileData.R` | `Fluxnet_Data.RDATA`, `TERRA_SWC_FLUXNETSITES.csv`, `Fluxnet_Topography.csv`, `fluxes_drought_with_EVI.csv` | `FinalDrought_Data.RDATA` (`Drought.DF.final`, `fluxes.drought`, `fluxes.drought_normalized`) |
+| 05 | `05_CompileData.R` | `Fluxnet_Data.RDATA`, `TERRA_SWC_FLUXNETSITES.csv`, `ERA5_SVWC_FLUXNETSITES.csv` (optional), `Fluxnet_Topography.csv`, `fluxes_drought_with_EVI.csv` | `FinalDrought_Data.RDATA` (`Drought.DF.final`, `fluxes.drought`, `fluxes.drought_normalized`) — the tables now also carry `SVWC_ERA5` (ERA5-Land soil water) beside the TerraClimate `SVWC` |
 | 06 | `06_BuildAnalysisTable.R` | `FinalDrought_Data.RDATA` | **canonical** `data/DroughtAnalysis.RDATA` (`fluxes.drought_normalized`, with non-target IGBP classes dropped) — the shared input for steps 07–21 |
 | 07 | `07_ConditionChanges.R` | `data/DroughtAnalysis.RDATA` | condition summaries, site-month-matched deltas, event grids, two-way models, figures in `outputs/condition_changes` and `outputs/temperature_anomaly_events` |
 | 08 | `08_RefitRandomForest.R` | `data/DroughtAnalysis.RDATA`, `config.R` | overwrites `DroughtAnalysis.RDATA`, adding the fitted random forest for normalized CH4 |
@@ -51,6 +52,10 @@ Scripts are numbered in execution order. Steps 01–12 (data build + analysis) a
 | 12 | `12_Q10.R` | `data/DroughtAnalysis.RDATA`, `Fluxnet_Data.RDATA`, `SiteList.RDATA`, `calc_Q10.R` | Q10/Rref outputs and figures |
 
 Steps 06, 11, and 12 all read the same canonical `DroughtAnalysis.RDATA`, so the linear and Q10 analyses use the identical site set to the condition grid and projections.
+
+### Soil-water products
+
+The analysis soil-water variable `SVWC` is **TerraClimate** column soil moisture (mm), pulled at the sites by `02_Terra_SVWC.R`. `00_ERA5_SVWC.R` adds a second, independent product — **ERA5-Land** volumetric soil water (layer 1, 0–7 cm, m³/m³) — written to `ERA5_SVWC_FLUXNETSITES.csv` (via the `ecmwfr` package + a Copernicus CDS API key) and merged by `05_CompileData.R` as `SVWC_ERA5`, joined *after* the `na.omit` so ERA5 gaps never drop analysis rows and the TerraClimate `SVWC` is unchanged. `23_SoilWaterExploration.R` (standalone, exploratory; not in `run_pipeline.R`) compares three soil-water sources — in-situ FLUXNET-CH4 SWC (16 of the 43 sites; 27 are un-instrumented, many permanently flooded), TerraClimate `SVWC`, and ERA5 `SVWC_ERA5` — via within-site anomaly correlations, and maps each across the compound grid. The gridded products are ~invariant across the grid (CV ≈ 5%) and, where checkable, nearly uncorrelated with measured in-situ SWC within-site, which is why soil water carries little signal relative to temperature.
 
 Older exploratory scripts (`04_DroughtAnalysis.R`, `04_Exploratory Analysis.R`) live in `depreciated/` and are not part of the pipeline.
 
@@ -99,6 +104,8 @@ The local continent shapefiles are derived from the downloaded Natural Earth 1:5
 - `Drought.DF.final`: merged site metadata, fluxes, drought indices, EVI, soil moisture, and topography.
 - `fluxes.drought`: methane flux observations with drought covariates.
 - `fluxes.drought_normalized`: modeling table where `normalized_Fch4 = FCH4_F_ANNOPTLM - FCH4.normal`.
+- `SVWC`: TerraClimate column soil moisture (mm) at each site-month — the analysis soil-water variable (step 02).
+- `SVWC_ERA5`: ERA5-Land volumetric soil water, layer 1 (m³/m³), merged in step 05 for comparison (step 00; NA until `00_ERA5_SVWC.R` has run and 05/06 are rebuilt).
 - `FCH4.normal`: each site's mean `FCH4_F_ANNOPTLM` during near-normal SPEI48 conditions (`-0.5 < SPEI48 < 0.5`).
 - `Normalizex.spei48.model.rf`: random forest model for normalized methane flux.
 - `Normalizex.spei48.model.rf.SA.DF`: sensitivity-analysis table generated from the fitted random forest.

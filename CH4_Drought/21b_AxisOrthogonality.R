@@ -70,6 +70,29 @@ dd <- data.frame(SITE_ID = site[ok], SPEI = spei_v[ok], STI = sti_v[ok],
                  condition = d$condition[ok],
                  temp_class = as.character(d$temp_class)[ok],
                  stringsAsFactors = FALSE)
+
+lat_candidates <- c(file.path(SERVER_DIR, "data", "SiteLatLon.csv"),
+                    file.path(analysis_dir, "data", "SiteLatLon.csv"))
+lat_file <- lat_candidates[file.exists(lat_candidates)][1]
+if (!is.na(lat_file)) {
+  lat_lookup <- utils::read.csv(lat_file, stringsAsFactors = FALSE)
+  names(lat_lookup) <- tolower(names(lat_lookup))
+  lat_lookup <- lat_lookup[, c(grep("site", names(lat_lookup))[1],
+                               grep("lat", names(lat_lookup))[1])]
+  names(lat_lookup) <- c("SITE_ID", "LAT")
+  dd <- merge(dd, lat_lookup, by = "SITE_ID", all.x = TRUE)
+
+  region_cfg <- utils::read.csv(file.path(analysis_dir, REGION_CONFIG),
+                                stringsAsFactors = FALSE)
+  assign_region <- function(lat) {
+    a <- abs(lat)
+    region_cfg$region[vapply(a, function(x) {
+      which(x > region_cfg$abs_lat_min - 1e-9 &
+              x <= region_cfg$abs_lat_max + 1e-9)[1]
+    }, integer(1))]
+  }
+  dd$lat_band <- assign_region(dd$LAT)
+}
 n_all <- nrow(dd)
 message(sprintf("Axis orthogonality on %d obs, %d sites (index = %s vs %s).",
                 n_all, length(unique(dd$SITE_ID)), DROUGHT_INDEX, TEMP_INDEX_VAR))
@@ -154,6 +177,156 @@ joint$obs_minus_exp     <- joint$observed_prob - joint$expected_indep
 joint$lift_obs_over_exp <- joint$observed_prob / joint$expected_indep
 joint$observed_count    <- mapply(function(m, t) tab[m, t],        joint$condition, joint$temp_class)
 save_output_csv(joint, out_rel("joint_observed_vs_independence.csv"), analysis_dir)
+
+# ---- 4. latitude-band diagnostics --------------------------------------------
+if ("lat_band" %in% names(dd) && any(!is.na(dd$lat_band))) {
+  dd_lat <- dd[!is.na(dd$lat_band), ]
+
+  continuous_by_lat <- do.call(rbind, lapply(split(dd_lat, dd_lat$lat_band), function(s) {
+    pear_b <- stats::cor.test(s$SPEI, s$STI, method = "pearson")
+    spear_b <- suppressWarnings(stats::cor.test(s$SPEI, s$STI, method = "spearman"))
+    tab_b <- table(factor(s$condition, levels = MO), factor(s$temp_class, levels = TE))
+    chi_b <- suppressWarnings(stats::chisq.test(tab_b))
+    N_b <- sum(tab_b)
+    data.frame(
+      lat_band = s$lat_band[1],
+      n_obs = N_b,
+      n_sites = length(unique(s$SITE_ID)),
+      pearson_r = unname(pear_b$estimate),
+      pearson_ci_lo = pear_b$conf.int[1],
+      pearson_ci_hi = pear_b$conf.int[2],
+      spearman_rho = unname(spear_b$estimate),
+      r_squared = unname(pear_b$estimate)^2,
+      shared_variance_pct = 100 * unname(pear_b$estimate)^2,
+      cramers_v = sqrt(as.numeric(chi_b$statistic) / (N_b * (min(dim(tab_b)) - 1))),
+      chisq_statistic = as.numeric(chi_b$statistic),
+      chisq_df = as.numeric(chi_b$parameter),
+      chisq_p = chi_b$p.value,
+      stringsAsFactors = FALSE
+    )
+  }))
+  continuous_by_lat <- continuous_by_lat[match(region_cfg$region, continuous_by_lat$lat_band,
+                                               nomatch = 0), ]
+  save_output_csv(continuous_by_lat, out_rel("spei_sti_correlation_by_latitude_band.csv"),
+                  analysis_dir)
+
+  site_lat_r <- do.call(rbind, lapply(split(dd_lat, paste(dd_lat$lat_band, dd_lat$SITE_ID)), function(s) {
+    if (nrow(s) < MIN_SITE_OBS || stats::sd(s$SPEI) == 0 || stats::sd(s$STI) == 0) {
+      r_site <- NA_real_
+    } else {
+      r_site <- stats::cor(s$SPEI, s$STI)
+    }
+    data.frame(lat_band = s$lat_band[1], SITE_ID = s$SITE_ID[1], n_obs = nrow(s),
+               within_site_r = r_site, stringsAsFactors = FALSE)
+  }))
+  site_lat_r <- site_lat_r[is.finite(site_lat_r$within_site_r), ]
+  site_lat_r <- site_lat_r[order(site_lat_r$lat_band, site_lat_r$within_site_r), ]
+  save_output_csv(site_lat_r, out_rel("spei_sti_within_site_correlations_by_latitude_band.csv"),
+                  analysis_dir)
+
+  site_lat_r_summary <- do.call(rbind, lapply(split(site_lat_r, site_lat_r$lat_band), function(s) {
+    data.frame(
+      lat_band = s$lat_band[1],
+      n_sites = nrow(s),
+      mean_site_r = mean(s$within_site_r, na.rm = TRUE),
+      median_site_r = stats::median(s$within_site_r, na.rm = TRUE),
+      min_site_r = min(s$within_site_r, na.rm = TRUE),
+      max_site_r = max(s$within_site_r, na.rm = TRUE),
+      stringsAsFactors = FALSE
+    )
+  }))
+  site_lat_r_summary <- site_lat_r_summary[match(region_cfg$region, site_lat_r_summary$lat_band,
+                                                 nomatch = 0), ]
+  save_output_csv(site_lat_r_summary,
+                  out_rel("spei_sti_within_site_correlations_by_latitude_band_summary.csv"),
+                  analysis_dir)
+
+  pooled_cells <- do.call(rbind, lapply(split(dd_lat, dd_lat$lat_band), function(s) {
+    tab_b <- table(factor(s$condition, levels = MO), factor(s$temp_class, levels = TE))
+    out <- expand.grid(condition = MO, temp_class = TE, stringsAsFactors = FALSE)
+    out$lat_band <- s$lat_band[1]
+    out$n_obs <- mapply(function(m, t) tab_b[m, t], out$condition, out$temp_class)
+    out$obs_prop <- out$n_obs / sum(tab_b)
+    out
+  }))
+
+  site_cells <- do.call(rbind, lapply(split(dd_lat, paste(dd_lat$lat_band, dd_lat$SITE_ID)), function(s) {
+    tab_s <- table(factor(s$condition, levels = MO), factor(s$temp_class, levels = TE))
+    out <- expand.grid(condition = MO, temp_class = TE, stringsAsFactors = FALSE)
+    out$lat_band <- s$lat_band[1]
+    out$SITE_ID <- s$SITE_ID[1]
+    out$n_obs <- mapply(function(m, t) tab_s[m, t], out$condition, out$temp_class)
+    out$site_prop <- out$n_obs / sum(tab_s)
+    out
+  }))
+  site_cell_summary <- stats::aggregate(
+    site_prop ~ lat_band + condition + temp_class,
+    data = site_cells,
+    FUN = mean
+  )
+  names(site_cell_summary)[names(site_cell_summary) == "site_prop"] <- "equal_site_prop"
+  site_cell_presence <- stats::aggregate(
+    present ~ lat_band + condition + temp_class,
+    data = transform(site_cells, present = as.numeric(n_obs > 0)),
+    FUN = sum
+  )
+  names(site_cell_presence)[names(site_cell_presence) == "present"] <- "n_sites_present"
+  site_cell_summary <- merge(site_cell_summary, site_cell_presence,
+                             by = c("lat_band", "condition", "temp_class"), all.x = TRUE)
+  cell_by_lat <- merge(pooled_cells, site_cell_summary,
+                       by = c("lat_band", "condition", "temp_class"), all.x = TRUE)
+  cell_by_lat$obs_pct <- 100 * cell_by_lat$obs_prop
+  cell_by_lat$equal_site_pct <- 100 * cell_by_lat$equal_site_prop
+  cell_by_lat <- cell_by_lat[order(match(cell_by_lat$lat_band, region_cfg$region),
+                                   match(cell_by_lat$condition, MO),
+                                   match(cell_by_lat$temp_class, TE)), ]
+  save_output_csv(cell_by_lat, out_rel("condition_tempclass_frequencies_by_latitude_band.csv"),
+                  analysis_dir)
+
+  joint_by_lat <- do.call(rbind, lapply(split(dd_lat, dd_lat$lat_band), function(s) {
+    tab_b <- table(factor(s$condition, levels = MO), factor(s$temp_class, levels = TE))
+    N_b <- sum(tab_b)
+    obs_b <- tab_b / N_b
+    exp_b <- outer(rowSums(tab_b) / N_b, colSums(tab_b) / N_b)
+    dimnames(exp_b) <- dimnames(tab_b)
+    out <- expand.grid(condition = MO, temp_class = TE, stringsAsFactors = FALSE)
+    out$lat_band <- s$lat_band[1]
+    out$observed_prob <- mapply(function(m, t) obs_b[m, t], out$condition, out$temp_class)
+    out$expected_indep <- mapply(function(m, t) exp_b[m, t], out$condition, out$temp_class)
+    out$obs_minus_exp <- out$observed_prob - out$expected_indep
+    out$lift_obs_over_exp <- out$observed_prob / out$expected_indep
+    out$observed_count <- mapply(function(m, t) tab_b[m, t], out$condition, out$temp_class)
+    out
+  }))
+  joint_by_lat <- joint_by_lat[order(match(joint_by_lat$lat_band, region_cfg$region),
+                                     match(joint_by_lat$condition, MO),
+                                     match(joint_by_lat$temp_class, TE)), ]
+  save_output_csv(joint_by_lat, out_rel("joint_observed_vs_independence_by_latitude_band.csv"),
+                  analysis_dir)
+
+  save_output_figure(function() {
+    op <- par(mfrow = c(length(region_cfg$region), 1), mar = c(3.8, 6, 2.5, 1))
+    for (b in region_cfg$region) {
+      sub <- joint_by_lat[joint_by_lat$lat_band == b, ]
+      m <- matrix(sub$obs_minus_exp * 100, nrow = length(MO), ncol = length(TE),
+                  dimnames = list(MO, TE), byrow = FALSE)
+      m <- m[MO, TE]
+      lim <- max(abs(joint_by_lat$obs_minus_exp * 100), na.rm = TRUE)
+      cols <- grDevices::colorRampPalette(c("#2166ac", "white", "#b2182b"))(101)
+      graphics::image(x = seq_len(ncol(m)), y = seq_len(nrow(m)),
+                      z = t(m[nrow(m):1, , drop = FALSE]),
+                      zlim = c(-lim, lim), col = cols, axes = FALSE,
+                      xlab = "temperature class (STI)", ylab = "",
+                      main = paste0(b, ": observed - independence (percentage points)"))
+      graphics::axis(1, at = seq_len(ncol(m)), labels = colnames(m))
+      graphics::axis(2, at = seq_len(nrow(m)), labels = rev(rownames(m)), las = 1)
+      for (i in seq_len(nrow(m))) for (j in seq_len(ncol(m)))
+        graphics::text(j, nrow(m) - i + 1, sprintf("%+.2f", m[i, j]), cex = 0.85)
+    }
+    par(op)
+  }, out_rel(file.path("figures", "joint_obs_minus_independence_by_latitude_band.png")),
+  analysis_dir, width = 1800, height = 2100, res = 220)
+}
 
 # ---- figures -----------------------------------------------------------------
 # (a) SPEI vs STI density scatter with the fitted line and r annotation.

@@ -110,5 +110,24 @@ fluxes.drought.normal <- fluxes.drought %>%
 
 fluxes.drought_normalized <- fluxes.drought %>% left_join(fluxes.drought.normal, by = join_by(SITE_ID) ) %>% mutate(normalized_Fch4 = FCH4_F_ANNOPTLM -  FCH4.normal) %>% filter( !IGBP %in% EXCLUDE_IGBP, !SITE_ID %in% EXCLUDE_SITES ) %>% na.omit
 
+# --- ERA5-Land SVWC (from 00_ERA5_SVWC.R) --------------------------------------
+# Merge ERA5 volumetric soil water as SVWC_ERA5. Joined AFTER the na.omit that
+# builds fluxes.drought_normalized, so ERA5 gaps never drop analysis rows. The
+# TerraClimate SVWC above is unchanged (still the analysis soil-water variable).
+era5_file <- "ERA5_SVWC_FLUXNETSITES.csv"
+if (file.exists(era5_file)) {
+  svwc_era5 <- read.csv(era5_file)
+  if (!"YearMon" %in% names(svwc_era5))
+    svwc_era5$YearMon <- format(as.Date(svwc_era5$date), "%Y-%m")
+  svwc_era5 <- svwc_era5 %>% group_by(SITE_ID, YearMon) %>%
+    summarise(SVWC_ERA5 = mean(SVWC_ERA5, na.rm = TRUE), .groups = "drop")
+  fluxes.drought_normalized <- fluxes.drought_normalized %>% left_join(svwc_era5, by = c("SITE_ID", "YearMon"))
+  fluxes.drought            <- fluxes.drought %>% left_join(svwc_era5, by = c("SITE_ID", "YearMon"))
+  Drought.DF.final          <- Drought.DF.final %>% left_join(svwc_era5, by = c("SITE_ID", "YearMon"))
+  message(sprintf("Merged ERA5 SVWC for %d site-months.", nrow(svwc_era5)))
+} else {
+  message("ERA5_SVWC_FLUXNETSITES.csv not found; run 00_ERA5_SVWC.R. SVWC_ERA5 not added.")
+}
+
 setwd( project.data.dir)
 save( Drought.DF.final,fluxes.drought , fluxes.drought_normalized,  file='FinalDrought_Data.RDATA')

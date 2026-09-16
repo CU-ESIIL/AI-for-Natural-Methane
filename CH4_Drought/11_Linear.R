@@ -185,8 +185,74 @@ dir.create(anom_dir, recursive = TRUE, showWarnings = FALSE)
 readr::write_csv(linear.by_temp_anomaly, file.path(anom_dir, "linear_spei_by_temp_anomaly.csv"))
 readr::write_csv(spei_x_temp.terms,      file.path(anom_dir, "linear_spei_x_temp_anomaly_terms.csv"))
 
+# ---------------------------------------------------------------------------
+# ROBUSTNESS: random-slope mixed model vs the fixed-effects (site-blocked) model.
+# spei_x_temp.model uses SITE_ID as fixed dummies (one intercept per site) and a
+# SINGLE shared SPEI slope per temp_class. Here we instead let the SPEI slope vary
+# by site with partial pooling -- normalized_Fch4 ~ SPEI1 * temp_class +
+# (SPEI1 | SITE_ID) -- and compare the population-level SPEI slope per temp_class
+# between the two. Close agreement confirms the shared-slope fixed-effects model is
+# an appropriate summary; a large between-site slope SD would argue for the mixed
+# model instead. Needs {lme4}; skipped (with a message) if it is not installed.
+spei_x_temp.lmer      <- NULL
+slope_fixed_vs_random <- NULL
+lmer_random_effects   <- NULL
+if (requireNamespace("lme4", quietly = TRUE)) {
+  dat_temp <- fluxes.drought %>% filter(!is.na(temp_class)) %>%
+    mutate(temp_class = relevel(factor(temp_class), ref = "normal"))
+
+  # Clean-named fixed-effects refit: identical spec to spei_x_temp.model, but with
+  # the factor pre-releveled so its term names match the mixed model, for a
+  # like-for-like slope comparison.
+  fe_clean <- lm(as.formula(paste0("normalized_Fch4 ~ ", DROUGHT_INDEX,
+                                   " * temp_class + SITE_ID")), data = dat_temp)
+
+  spei_x_temp.lmer <- lme4::lmer(
+    as.formula(paste0("normalized_Fch4 ~ ", DROUGHT_INDEX,
+                      " * temp_class + (", DROUGHT_INDEX, " | SITE_ID)")),
+    data = dat_temp,
+    control = lme4::lmerControl(optimizer = "bobyqa", optCtrl = list(maxfun = 2e5)))
+
+  # Effective SPEI slope per temp_class (normal = reference) from a coefficient
+  # vector whose terms are SPEI1, SPEI1:temp_classcold, SPEI1:temp_classhot.
+  spei_slopes <- function(cf) {
+    b  <- cf[[DROUGHT_INDEX]]
+    gc <- paste0(DROUGHT_INDEX, ":temp_classcold")
+    gh <- paste0(DROUGHT_INDEX, ":temp_classhot")
+    c(normal = b,
+      cold = b + if (gc %in% names(cf)) cf[[gc]] else NA_real_,
+      hot  = b + if (gh %in% names(cf)) cf[[gh]] else NA_real_)
+  }
+  fe_slopes <- spei_slopes(coef(fe_clean))
+  re_slopes <- spei_slopes(lme4::fixef(spei_x_temp.lmer))
+  slope_fixed_vs_random <- data.frame(
+    temp_class          = c("normal", "cold", "hot"),
+    slope_fixed_effects = fe_slopes[c("normal", "cold", "hot")],
+    slope_random_slope  = re_slopes[c("normal", "cold", "hot")],
+    row.names = NULL)
+  slope_fixed_vs_random$difference <-
+    slope_fixed_vs_random$slope_random_slope - slope_fixed_vs_random$slope_fixed_effects
+
+  # Between-site variation captured by the random slope (SDs + intercept-slope corr).
+  lmer_random_effects <- as.data.frame(lme4::VarCorr(spei_x_temp.lmer))
+  singular <- lme4::isSingular(spei_x_temp.lmer)
+
+  readr::write_csv(slope_fixed_vs_random, file.path(anom_dir, "linear_spei_slope_fixed_vs_random.csv"))
+  readr::write_csv(lmer_random_effects,   file.path(anom_dir, "linear_spei_lmer_random_effects.csv"))
+  slope_sd <- lmer_random_effects$sdcor[lmer_random_effects$var1 %in% DROUGHT_INDEX &
+                                          is.na(lmer_random_effects$var2)]
+  message(sprintf(
+    "Random-slope robustness: max |fixed - random-slope SPEI slope| across temp classes = %.3f; between-site SPEI-slope SD = %.3f%s.",
+    max(abs(slope_fixed_vs_random$difference), na.rm = TRUE),
+    if (length(slope_sd)) slope_sd[1] else NA_real_,
+    if (isTRUE(singular)) " (WARNING: singular fit)" else ""))
+} else {
+  message("Package {lme4} not installed; random-slope robustness model skipped. install.packages('lme4').")
+}
+
 save(drought.linear.results, drought.linear.byseason, spei_x_season.model, spei_x_season.terms,
      linear.by_temp_anomaly, spei_x_temp.model, spei_x_temp.terms,
+     spei_x_temp.lmer, slope_fixed_vs_random, lmer_random_effects,
      file = lineamodel_file)
 
 cat("Wrote temp-anomaly-stratified linear results to:", anom_dir, "\n")

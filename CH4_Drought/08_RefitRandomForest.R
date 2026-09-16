@@ -18,6 +18,7 @@ analysis_dir <- if (!is.na(script_file)) {
 
 source(file.path(analysis_dir, "config.R"))
 source(file.path(analysis_dir, "temperature_index.R"))
+source(file.path(analysis_dir, "io_helpers.R"))
 
 input_file <- file.path(analysis_dir, "data", "DroughtAnalysis.RDATA")
 load(input_file)
@@ -60,6 +61,64 @@ missing_vars <- setdiff(required_vars, names(fluxes.drought_normalized))
 if (length(missing_vars) > 0) {
   stop("Missing required model columns: ", paste(missing_vars, collapse = ", "))
 }
+
+# ---------------------------------------------------------------------------
+# Collinearity check among the NUMERIC RF predictors, BEFORE fitting. A random
+# forest tolerates collinearity for prediction, but correlated predictors SPLIT
+# their importance between one another, so this guards the interpretation of
+# 09_RF_Importance. Writes the correlation matrix, a correlation plot, and VIFs
+# to outputs/random_forest/ (+ server mirror). Categorical predictors (month,
+# thermal_season, temp_class) are excluded from the Pearson matrix; STI (the
+# continuous basis of the temp_class factor) is included as its numeric proxy.
+numeric_predictors <- intersect(
+  c(DROUGHT_INDEX, "SLOPE", DROUGHT_DURATION_VAR, "VPD_F", "TA_F", "SVWC", "STI"),
+  names(fluxes.drought_normalized))
+numeric_predictors <- numeric_predictors[
+  vapply(fluxes.drought_normalized[numeric_predictors], is.numeric, logical(1))]
+cor_data <- fluxes.drought_normalized[, numeric_predictors, drop = FALSE]
+cor_mat  <- cor(cor_data, use = "pairwise.complete.obs")
+
+cor_df <- data.frame(variable = rownames(cor_mat), round(cor_mat, 3),
+                     row.names = NULL, check.names = FALSE)
+save_output_csv(cor_df, file.path("random_forest", "rf_predictor_correlation_matrix.csv"), analysis_dir)
+
+# Variance inflation factors: regress each numeric predictor on the others,
+# VIF = 1/(1 - R^2). VIF > 5 (or 10) flags problematic collinearity.
+vif_tbl <- data.frame(
+  variable = numeric_predictors,
+  VIF = vapply(numeric_predictors, function(v) {
+    others <- setdiff(numeric_predictors, v)
+    r2 <- summary(lm(reformulate(others, response = v), data = cor_data))$r.squared
+    1 / (1 - r2)
+  }, numeric(1)),
+  row.names = NULL)
+save_output_csv(vif_tbl, file.path("random_forest", "rf_predictor_vif.csv"), analysis_dir)
+
+draw_cor <- function() {
+  pal <- colorRampPalette(c("#b2182b", "white", "#2166ac"))(200)
+  if (requireNamespace("corrplot", quietly = TRUE)) {
+    corrplot::corrplot(cor_mat, method = "color", type = "upper", addCoef.col = "black",
+                       tl.col = "black", tl.srt = 45, number.cex = 0.9, col = pal,
+                       mar = c(0, 0, 2, 0), title = "RF numeric-predictor correlations (Pearson)")
+  } else {                                   # base-graphics fallback (no corrplot)
+    op <- par(mar = c(7, 7, 3, 2))
+    image(seq_along(numeric_predictors), seq_along(numeric_predictors),
+          t(cor_mat[rev(seq_along(numeric_predictors)), ]), zlim = c(-1, 1),
+          axes = FALSE, xlab = "", ylab = "", col = pal,
+          main = "RF numeric-predictor correlations (Pearson)")
+    axis(1, seq_along(numeric_predictors), colnames(cor_mat), las = 2, cex.axis = 0.85)
+    axis(2, seq_along(numeric_predictors), rev(rownames(cor_mat)), las = 1, cex.axis = 0.85)
+    for (i in seq_along(numeric_predictors)) for (j in seq_along(numeric_predictors))
+      text(j, length(numeric_predictors) - i + 1, sprintf("%.2f", cor_mat[i, j]), cex = 0.75)
+    box(); par(op)
+  }
+}
+save_output_figure(draw_cor, file.path("random_forest", "rf_predictor_correlation_plot.png"),
+                   analysis_dir, width = 1700, height = 1500, res = 200)
+
+max_offdiag <- max(abs(cor_mat[upper.tri(cor_mat)]))
+message(sprintf("Collinearity check: %d numeric predictors; max |r| off-diagonal = %.2f; max VIF = %.2f (>5 = concern). Outputs in outputs/random_forest/.",
+                length(numeric_predictors), max_offdiag, max(vif_tbl$VIF)))
 
 set.seed(111)
 
